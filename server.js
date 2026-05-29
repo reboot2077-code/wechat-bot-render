@@ -19,9 +19,6 @@ const config = {
 
 app.use(express.text({ type: 'text/xml' }));
 
-// 存储待发送的回复
-const pendingReplies = {};
-
 // 微信服务器验证
 app.get('/', (req, res) => {
   const { signature, timestamp, nonce, echostr } = req.query;
@@ -47,14 +44,6 @@ app.post('/', async (req, res) => {
     
     console.log(`[${new Date().toISOString()}] 收到消息: ${content}`);
     
-    // 先检查有没有待发送的回复
-    if (pendingReplies[fromUser]) {
-      const reply = buildReply(fromUser, config.wechat.appId, pendingReplies[fromUser]);
-      delete pendingReplies[fromUser];
-      res.type('application/xml').send(reply);
-      return;
-    }
-    
     // 只处理文本消息
     if (msgType !== 'text') {
       const reply = buildReply(fromUser, config.wechat.appId, '目前只支持文字消息哦~');
@@ -62,12 +51,13 @@ app.post('/', async (req, res) => {
       return;
     }
     
-    // 立即回复"正在思考..."
-    const thinkingReply = buildReply(fromUser, config.wechat.appId, '正在思考中，请稍候...');
-    res.type('application/xml').send(thinkingReply);
+    // 直接调用AI，等待回复
+    const aiReply = await callAI(content);
+    console.log(`[${new Date().toISOString()}] AI回复: ${aiReply.substring(0, 50)}...`);
     
-    // 异步调用AI
-    handleTextMessage(fromUser, content);
+    // 回复消息
+    const reply = buildReply(fromUser, config.wechat.appId, aiReply);
+    res.type('application/xml').send(reply);
     
   } catch (err) {
     console.error('处理消息失败:', err);
@@ -75,19 +65,6 @@ app.post('/', async (req, res) => {
     res.type('application/xml').send(reply);
   }
 });
-
-// 处理文本消息
-async function handleTextMessage(toUser, content) {
-  try {
-    const aiReply = await callAI(content);
-    // 存储回复，等用户下次发消息时带上
-    pendingReplies[toUser] = aiReply;
-    console.log(`[${new Date().toISOString()}] AI回复已准备好，等待用户下次发消息`);
-  } catch (err) {
-    console.error('AI处理失败:', err);
-    pendingReplies[toUser] = 'AI处理出错，请稍后再试';
-  }
-}
 
 // 构建XML回复
 function buildReply(toUser, fromUser, content) {
@@ -107,7 +84,7 @@ function callAI(message) {
     const data = JSON.stringify({
       model: config.ai.model,
       messages: [{ role: 'user', content: message }],
-      max_tokens: 1000
+      max_tokens: 500
     });
 
     const options = {
