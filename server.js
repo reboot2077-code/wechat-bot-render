@@ -13,9 +13,8 @@ const config = {
     appSecret: process.env.WECHAT_APPSECRET || '8d255e3ab3a43d027fedbbe730d8c055'
   },
   ai: {
-    provider: 'xiaomi',
-    apiKey: process.env.AI_API_KEY || 'sk-cizbse06bidpxfd5sybr5hcv2w4mvefgatg1t9ow17c4d4dh',
-    model: process.env.AI_MODEL || 'mimo-v2.5'
+    apiKey: process.env.AI_API_KEY || 'sk-542c7df1b8cb4758b3a24ea71a517c2e',
+    model: process.env.AI_MODEL || 'deepseek-chat'
   }
 };
 
@@ -96,8 +95,8 @@ function callAI(message) {
     });
     
     const options = {
-      hostname: 'api.xiaomimimo.com',
-      path: '/v1/chat/completions',
+      hostname: 'api.deepseek.com',
+      path: '/chat/completions',
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
