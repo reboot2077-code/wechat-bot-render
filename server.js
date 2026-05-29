@@ -5,7 +5,6 @@ const https = require('https');
 
 const app = express();
 
-// 从环境变量读取配置
 const config = {
   wechat: {
     token: process.env.WECHAT_TOKEN || 'catchgoose2024',
@@ -18,17 +17,13 @@ const config = {
   }
 };
 
-// 解析XML
 app.use(express.text({ type: 'text/xml' }));
 
 // 微信服务器验证
 app.get('/', (req, res) => {
   const { signature, timestamp, nonce, echostr } = req.query;
-  
-  // 校验签名
   const arr = [config.wechat.token, timestamp, nonce].sort();
   const hash = crypto.createHash('sha1').update(arr.join('')).digest('hex');
-  
   if (hash === signature) {
     res.send(echostr);
   } else {
@@ -36,40 +31,50 @@ app.get('/', (req, res) => {
   }
 });
 
-// 接收消息
-app.post('/', async (req, res) => {
-  try {
-    const xml = req.body;
-    const result = await xml2js.parseStringPromise(xml, { explicitArray: false });
+// 接收消息 - 先回复空字符串，再异步处理
+app.post('/', (req, res) => {
+  const xml = req.body;
+
+  xml2js.parseStringPromise(xml, { explicitArray: false }).then(result => {
     const msg = result.xml;
-    
-    const fromUser = msg.FromUserName;
-    const toUser = msg.MsgType === 'event' ? fromUser : msg.FromUserName;
-    const content = msg.Content || '';
     const msgType = msg.MsgType;
-    
-    console.log(`[${new Date().toISOString()}] 收到消息: ${content}`);
-    
-    // 只处理文本消息
-    if (msgType !== 'text') {
-      const reply = buildReply(fromUser, toUser, '目前只支持文字消息哦~');
-      res.type('application/xml').send(reply);
-      return;
+    const fromUser = msg.FromUserName;
+
+    console.log(`[${new Date().toISOString()}] 收到消息: ${msg.Content || msgType}`);
+
+    // 先回复success，告诉微信已收到
+    res.send('success');
+
+    // 异步处理消息
+    if (msgType === 'text') {
+      handleTextMessage(fromUser, msg.Content);
+    } else if (msgType === 'event') {
+      handleEvent(fromUser, msg);
     }
-    
-    // 调用 AI API
+  }).catch(err => {
+    console.error('解析消息失败:', err);
+    res.send('success');
+  });
+});
+
+// 处理文本消息
+async function handleTextMessage(toUser, content) {
+  try {
     const aiReply = await callAI(content);
-    
-    // 回复消息
-    const reply = buildReply(fromUser, toUser, aiReply);
-    res.type('application/xml').send(reply);
-    
+    await sendWechatMessage(toUser, aiReply);
   } catch (err) {
     console.error('处理消息失败:', err);
-    const reply = buildReply('', '', '处理消息出错，请稍后再试');
-    res.type('application/xml').send(reply);
+    await sendWechatMessage(toUser, '处理消息出错，请稍后再试');
   }
-});
+}
+
+// 处理事件
+async function handleEvent(toUser, msg) {
+  const eventType = msg.Event;
+  if (eventType === 'subscribe') {
+    await sendWechatMessage(toUser, '你好！我是AI助手，有什么可以帮你的吗？');
+  }
+}
 
 // 构建XML回复
 function buildReply(toUser, fromUser, content) {
@@ -83,17 +88,83 @@ function buildReply(toUser, fromUser, content) {
 </xml>`;
 }
 
+// 获取access_token
+function getAccessToken() {
+  return new Promise((resolve, reject) => {
+    const url = `https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=${config.wechat.appId}&secret=${config.wechat.appSecret}`;
+    httpsGet(url).then(body => {
+      const json = JSON.parse(body);
+      if (json.access_token) {
+        resolve(json.access_token);
+      } else {
+        reject(new Error('获取access_token失败: ' + body));
+      }
+    }).catch(reject);
+  });
+}
+
+// 通过客服消息接口发送消息
+async function sendWechatMessage(toUser, content) {
+  try {
+    const token = await getAccessToken();
+    const data = JSON.stringify({
+      touser: toUser,
+      msgtype: 'text',
+      text: { content: content }
+    });
+
+    const url = `https://api.weixin.qq.com/cgi-bin/message/custom/send?access_token=${token}`;
+    const result = await httpsPost(url, data);
+    console.log('发送消息结果:', result);
+  } catch (err) {
+    console.error('发送消息失败:', err);
+  }
+}
+
+// HTTP GET
+function httpsGet(url) {
+  return new Promise((resolve, reject) => {
+    https.get(url, (res) => {
+      let body = '';
+      res.on('data', (chunk) => body += chunk);
+      res.on('end', () => resolve(body));
+    }).on('error', reject);
+  });
+}
+
+// HTTP POST
+function httpsPost(url, data) {
+  return new Promise((resolve, reject) => {
+    const urlObj = new URL(url);
+    const options = {
+      hostname: urlObj.hostname,
+      path: urlObj.pathname + urlObj.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(data)
+      }
+    };
+    const req = https.request(options, (res) => {
+      let body = '';
+      res.on('data', (chunk) => body += chunk);
+      res.on('end', () => resolve(body));
+    });
+    req.on('error', reject);
+    req.write(data);
+    req.end();
+  });
+}
+
 // 调用 AI API
 function callAI(message) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify({
       model: config.ai.model,
-      messages: [
-        { role: 'user', content: message }
-      ],
+      messages: [{ role: 'user', content: message }],
       max_tokens: 1000
     });
-    
+
     const options = {
       hostname: 'api.deepseek.com',
       path: '/chat/completions',
@@ -104,12 +175,11 @@ function callAI(message) {
         'Content-Length': Buffer.byteLength(data)
       }
     };
-    
+
     const req = https.request(options, (res) => {
       let body = '';
       res.on('data', (chunk) => body += chunk);
       res.on('end', () => {
-        console.log('AI API响应:', body);
         try {
           const json = JSON.parse(body);
           if (json.error) {
@@ -126,14 +196,14 @@ function callAI(message) {
         }
       });
     });
-    
+
     req.on('error', reject);
     req.write(data);
     req.end();
   });
 }
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 10000;
 app.listen(PORT, () => {
   console.log(`微信机器人运行在端口 ${PORT}`);
   console.log('等待消息中...');
