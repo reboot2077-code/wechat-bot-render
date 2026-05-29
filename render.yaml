@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: wechat-bot
+    env: node
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: WECHAT_TOKEN
+        value: catchgoose2024
+      - key: WECHAT_APPID
+        value: wx112f67843651dc53
+      - key: WECHAT_APPSECRET
+        value: 8d255e3ab3a43d027fedbbe730d8c055
+      - key: AI_API_KEY
+        value: sk-cizbse06bidpxfd5sybr5hcv2w4mvefgatg1t9ow17c4d4dh
+      - key: AI_MODEL
+        value: mimo-v2.5
