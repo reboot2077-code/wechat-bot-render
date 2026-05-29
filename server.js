@@ -19,6 +19,9 @@ const config = {
 
 app.use(express.text({ type: 'text/xml' }));
 
+// 存储待发送的回复
+const pendingReplies = {};
+
 // 微信服务器验证
 app.get('/', (req, res) => {
   const { signature, timestamp, nonce, echostr } = req.query;
@@ -31,48 +34,58 @@ app.get('/', (req, res) => {
   }
 });
 
-// 接收消息 - 先回复空字符串，再异步处理
-app.post('/', (req, res) => {
-  const xml = req.body;
-
-  xml2js.parseStringPromise(xml, { explicitArray: false }).then(result => {
+// 接收消息
+app.post('/', async (req, res) => {
+  try {
+    const xml = req.body;
+    const result = await xml2js.parseStringPromise(xml, { explicitArray: false });
     const msg = result.xml;
-    const msgType = msg.MsgType;
+    
     const fromUser = msg.FromUserName;
-
-    console.log(`[${new Date().toISOString()}] 收到消息: ${msg.Content || msgType}`);
-
-    // 先回复success，告诉微信已收到
-    res.send('success');
-
-    // 异步处理消息
-    if (msgType === 'text') {
-      handleTextMessage(fromUser, msg.Content);
-    } else if (msgType === 'event') {
-      handleEvent(fromUser, msg);
+    const content = msg.Content || '';
+    const msgType = msg.MsgType;
+    
+    console.log(`[${new Date().toISOString()}] 收到消息: ${content}`);
+    
+    // 先检查有没有待发送的回复
+    if (pendingReplies[fromUser]) {
+      const reply = buildReply(fromUser, config.wechat.appId, pendingReplies[fromUser]);
+      delete pendingReplies[fromUser];
+      res.type('application/xml').send(reply);
+      return;
     }
-  }).catch(err => {
-    console.error('解析消息失败:', err);
-    res.send('success');
-  });
+    
+    // 只处理文本消息
+    if (msgType !== 'text') {
+      const reply = buildReply(fromUser, config.wechat.appId, '目前只支持文字消息哦~');
+      res.type('application/xml').send(reply);
+      return;
+    }
+    
+    // 立即回复"正在思考..."
+    const thinkingReply = buildReply(fromUser, config.wechat.appId, '正在思考中，请稍候...');
+    res.type('application/xml').send(thinkingReply);
+    
+    // 异步调用AI
+    handleTextMessage(fromUser, content);
+    
+  } catch (err) {
+    console.error('处理消息失败:', err);
+    const reply = buildReply('', '', '处理消息出错，请稍后再试');
+    res.type('application/xml').send(reply);
+  }
 });
 
 // 处理文本消息
 async function handleTextMessage(toUser, content) {
   try {
     const aiReply = await callAI(content);
-    await sendWechatMessage(toUser, aiReply);
+    // 存储回复，等用户下次发消息时带上
+    pendingReplies[toUser] = aiReply;
+    console.log(`[${new Date().toISOString()}] AI回复已准备好，等待用户下次发消息`);
   } catch (err) {
-    console.error('处理消息失败:', err);
-    await sendWechatMessage(toUser, '处理消息出错，请稍后再试');
-  }
-}
-
-// 处理事件
-async function handleEvent(toUser, msg) {
-  const eventType = msg.Event;
-  if (eventType === 'subscribe') {
-    await sendWechatMessage(toUser, '你好！我是AI助手，有什么可以帮你的吗？');
+    console.error('AI处理失败:', err);
+    pendingReplies[toUser] = 'AI处理出错，请稍后再试';
   }
 }
 
@@ -86,74 +99,6 @@ function buildReply(toUser, fromUser, content) {
   <MsgType><![CDATA[text]]></MsgType>
   <Content><![CDATA[${content}]]></Content>
 </xml>`;
-}
-
-// 获取access_token
-function getAccessToken() {
-  return new Promise((resolve, reject) => {
-    const url = `https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=${config.wechat.appId}&secret=${config.wechat.appSecret}`;
-    httpsGet(url).then(body => {
-      const json = JSON.parse(body);
-      if (json.access_token) {
-        resolve(json.access_token);
-      } else {
-        reject(new Error('获取access_token失败: ' + body));
-      }
-    }).catch(reject);
-  });
-}
-
-// 通过客服消息接口发送消息
-async function sendWechatMessage(toUser, content) {
-  try {
-    const token = await getAccessToken();
-    const data = JSON.stringify({
-      touser: toUser,
-      msgtype: 'text',
-      text: { content: content }
-    });
-
-    const url = `https://api.weixin.qq.com/cgi-bin/message/custom/send?access_token=${token}`;
-    const result = await httpsPost(url, data);
-    console.log('发送消息结果:', result);
-  } catch (err) {
-    console.error('发送消息失败:', err);
-  }
-}
-
-// HTTP GET
-function httpsGet(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, (res) => {
-      let body = '';
-      res.on('data', (chunk) => body += chunk);
-      res.on('end', () => resolve(body));
-    }).on('error', reject);
-  });
-}
-
-// HTTP POST
-function httpsPost(url, data) {
-  return new Promise((resolve, reject) => {
-    const urlObj = new URL(url);
-    const options = {
-      hostname: urlObj.hostname,
-      path: urlObj.pathname + urlObj.search,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(data)
-      }
-    };
-    const req = https.request(options, (res) => {
-      let body = '';
-      res.on('data', (chunk) => body += chunk);
-      res.on('end', () => resolve(body));
-    });
-    req.on('error', reject);
-    req.write(data);
-    req.end();
-  });
 }
 
 // 调用 AI API
