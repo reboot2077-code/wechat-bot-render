@@ -109,9 +109,18 @@ function callAI(message) {
       let body = '';
       res.on('data', (chunk) => body += chunk);
       res.on('end', () => {
+        console.log('AI API响应:', body);
         try {
           const json = JSON.parse(body);
-          resolve(json.choices[0].message.content);
+          if (json.error) {
+            reject(new Error(json.error.message || 'AI API错误'));
+            return;
+          }
+          if (json.choices && json.choices[0] && json.choices[0].message) {
+            resolve(json.choices[0].message.content);
+          } else {
+            reject(new Error('AI返回格式异常'));
+          }
         } catch (e) {
           reject(e);
         }
